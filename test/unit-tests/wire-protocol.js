@@ -308,4 +308,99 @@ describe('wire-protocol', function () {
     /* after sending pottentiall corrupt utf string we should have reassembled it all and pull out the final message accuratly. */
     recevedmsgs[recevedmsgs.length-1].should.equal(Buffer.alloc(10000, '#').toString('utf-8'));
   });
+
+  it('a listener that throws does not stop the messages after it', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    ourwp.connect({ host, port });
+    await ourmockdrachtio.waitforclient();
+
+    /* the listener's error still reaches the process: catch it here, not in mocha */
+    const mochahandlers = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    const thrown = [];
+    process.on('uncaughtException', (err) => thrown.push(err.message));
+
+    let completemessages=new Promise(resolve=>enough=resolve)
+    const recevedmsgs=[]
+
+    ourwp.on('msg', (sock, msg) => {
+      wpsocket=sock
+      recevedmsgs.push(msg);
+      if('first' === msg) throw new Error('listener failed');
+      if('third' === msg) enough()
+    });
+
+    try {
+      ourmockdrachtio.writemultiple([Buffer.from('first'), Buffer.from('second'), Buffer.from('third')])
+      await completemessages;
+      /* more data must not hand 'first' on again */
+      ourmockdrachtio.writemultiple([Buffer.from('fourth')])
+      while(recevedmsgs.length < 4) await new Promise(resolve=>setTimeout(resolve, 5));
+      await new Promise(resolve=>setImmediate(resolve));
+    } finally {
+      process.removeAllListeners('uncaughtException');
+      mochahandlers.forEach((h) => process.on('uncaughtException', h));
+    }
+
+    recevedmsgs.should.eql(['first', 'second', 'third', 'fourth']);
+    thrown.should.eql(['listener failed']);
+  });
+
+  it('data that does not start with a length drops the connection', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    /* one attempt only, so it doesn't reconnect to the mock */
+    ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+    await ourmockdrachtio.waitforclient();
+
+    const recevedmsgs=[]
+    ourwp.on('msg', (sock, msg) => {
+      wpsocket=sock
+      recevedmsgs.push(msg);
+    });
+    const closed = new Promise(resolve=>ourwp.on('close', resolve));
+
+    /* a whole message, then the middle of one, as when two writes interleave */
+    ourmockdrachtio.writemultiple([Buffer.from('hello')])
+    ourmockdrachtio.socket.write('0.1;branch=z9hG4bK1;rport=5060\r\n\r\n12#more to come')
+
+    await closed;
+    wpsocket = null;
+
+    recevedmsgs.should.eql(['hello']);
+  });
+
+  it('a length that is only partly digits drops the connection', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+    await ourmockdrachtio.waitforclient();
+
+    const recevedmsgs=[]
+    ourwp.on('msg', (sock, msg) => recevedmsgs.push(msg));
+    const closed = new Promise(resolve=>ourwp.on('close', resolve));
+
+    /* parseInt would read this as 35489 */
+    ourmockdrachtio.socket.write('35489;received=172.18.0.4\r\n#rest')
+
+    await closed;
+
+    recevedmsgs.should.eql([]);
+  });
 });

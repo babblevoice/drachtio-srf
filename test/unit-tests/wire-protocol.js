@@ -403,4 +403,34 @@ describe('wire-protocol', function () {
 
     recevedmsgs.should.eql([]);
   });
+
+  it('logs only the start of the data it drops, and how much there was', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+    await ourmockdrachtio.waitforclient();
+
+    const closed = new Promise(resolve=>ourwp.on('close', resolve));
+    const logged = [];
+    const consoleerror = console.error;
+    console.error = (...args) => logged.push(args.join(' '));
+
+    try {
+      /* the middle of a message, then 64 KB more of it */
+      ourmockdrachtio.socket.write('Via: SIP/2.0/UDP 10.0.1.5:5060\r\n' + 'x'.repeat(64 * 1024) + '\r\n12#more to come')
+      await closed;
+    } finally {
+      console.error = consoleerror;
+    }
+
+    logged.length.should.equal(1);
+    logged[0].should.startWith("invalid message, missing length specifier: 'Via: SIP/2.0/UDP 10.0.1.5:5060\r\nxxx");
+    logged[0].should.match(/' \(\d+ bytes\); dropping the connection to drachtio$/);
+    logged[0].length.should.be.below(300);
+  });
 });

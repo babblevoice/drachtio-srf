@@ -369,6 +369,9 @@ describe('wire-protocol', function () {
       wpsocket=sock
       recevedmsgs.push(msg);
     });
+    /* the app hears of it, as of a socket error */
+    const errors=[]
+    ourwp.on('error', (err) => errors.push(err.message));
     const closed = new Promise(resolve=>ourwp.on('close', resolve));
 
     /* a whole message, then the middle of one, as when two writes interleave */
@@ -379,6 +382,8 @@ describe('wire-protocol', function () {
     wpsocket = null;
 
     recevedmsgs.should.eql(['hello']);
+    errors.length.should.equal(1);
+    errors[0].should.startWith("invalid message, missing length specifier: '0.1;branch=z9hG4bK1;");
   });
 
   it('a length that is only partly digits drops the connection', async function () {
@@ -394,6 +399,7 @@ describe('wire-protocol', function () {
 
     const recevedmsgs=[]
     ourwp.on('msg', (sock, msg) => recevedmsgs.push(msg));
+    ourwp.on('error', () => {});
     const closed = new Promise(resolve=>ourwp.on('close', resolve));
 
     /* parseInt would read this as 35489 */
@@ -415,6 +421,7 @@ describe('wire-protocol', function () {
     ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
     await ourmockdrachtio.waitforclient();
 
+    ourwp.on('error', () => {});
     const closed = new Promise(resolve=>ourwp.on('close', resolve));
     const logged = [];
     const consoleerror = console.error;

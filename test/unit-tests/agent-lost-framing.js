@@ -117,6 +117,9 @@ describe('agent: lost place in the stream from drachtio (SIP-78)', function() {
 
     let connects = 0;
     srf.on('connect', () => connects++);
+    /* as babble-sip listens, for its alerts */
+    const errors = [];
+    srf.on('error', (err) => errors.push(err.message));
     const first = mock.nextClient();
     srf.connect({ host: '127.0.0.1', port: PORT, secret: 'cymru' });
     const sock1 = await first;
@@ -145,5 +148,9 @@ describe('agent: lost place in the stream from drachtio (SIP-78)', function() {
     /* the bad frame surfaces once, not on every read */
     thrown.should.eql(["invalid msg type: 'undefined', msg: 'adadb'"]);
     handled.should.not.containEql('lost');
+
+    /* and the app's 'error' listener hears that the connection was dropped */
+    errors.length.should.equal(1);
+    errors[0].should.match(/^invalid message, missing length specifier: '[0-9a-f-]+\|sip\|network\|/);
   });
 });

@@ -410,6 +410,36 @@ describe('wire-protocol', function () {
     recevedmsgs.should.eql([]);
   });
 
+  for (const length of ['9007199254740991', `${16 * 1024 * 1024 + 1}`]) {
+    it(`a length too large to be real (${length}) drops the connection`, async function () {
+
+      ourmockdrachtio = mockdrachtio.create();
+      await ourmockdrachtio.listen((data)=>{});
+      const host = "127.0.0.1"
+      const port = 27017;
+      ourwp = new wp({reconnect:false});
+
+      ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+      await ourmockdrachtio.waitforclient();
+
+      const recevedmsgs=[]
+      ourwp.on('msg', (sock, msg) => recevedmsgs.push(msg));
+      const errors=[]
+      ourwp.on('error', (err) => errors.push(err.message));
+      const closed = new Promise(resolve=>ourwp.on('close', resolve));
+
+      /* without a limit, this waits for the rest of the message, keeping all
+         that comes after it */
+      ourmockdrachtio.socket.write(`${length}#` + 'x'.repeat(1000))
+
+      await closed;
+
+      recevedmsgs.should.eql([]);
+      errors.length.should.equal(1);
+      errors[0].should.startWith(`invalid message, missing length specifier: '${length}#xxx`);
+    });
+  }
+
   it('logs only the start of the data it drops, and how much there was', async function () {
 
     ourmockdrachtio = mockdrachtio.create();

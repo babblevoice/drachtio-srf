@@ -308,4 +308,166 @@ describe('wire-protocol', function () {
     /* after sending pottentiall corrupt utf string we should have reassembled it all and pull out the final message accuratly. */
     recevedmsgs[recevedmsgs.length-1].should.equal(Buffer.alloc(10000, '#').toString('utf-8'));
   });
+
+  it('a listener that throws does not stop the messages after it', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    ourwp.connect({ host, port });
+    await ourmockdrachtio.waitforclient();
+
+    /* the listener's error still reaches the process: catch it here, not in mocha */
+    const mochahandlers = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    const thrown = [];
+    process.on('uncaughtException', (err) => thrown.push(err.message));
+
+    let completemessages=new Promise(resolve=>enough=resolve)
+    const recevedmsgs=[]
+
+    ourwp.on('msg', (sock, msg) => {
+      wpsocket=sock
+      recevedmsgs.push(msg);
+      if('first' === msg) throw new Error('listener failed');
+      if('third' === msg) enough()
+    });
+
+    try {
+      ourmockdrachtio.writemultiple([Buffer.from('first'), Buffer.from('second'), Buffer.from('third')])
+      await completemessages;
+      /* more data must not hand 'first' on again */
+      ourmockdrachtio.writemultiple([Buffer.from('fourth')])
+      while(recevedmsgs.length < 4) await new Promise(resolve=>setTimeout(resolve, 5));
+      await new Promise(resolve=>setImmediate(resolve));
+    } finally {
+      process.removeAllListeners('uncaughtException');
+      mochahandlers.forEach((h) => process.on('uncaughtException', h));
+    }
+
+    recevedmsgs.should.eql(['first', 'second', 'third', 'fourth']);
+    thrown.should.eql(['listener failed']);
+  });
+
+  it('data that does not start with a length drops the connection', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    /* one attempt only, so it doesn't reconnect to the mock */
+    ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+    await ourmockdrachtio.waitforclient();
+
+    const recevedmsgs=[]
+    ourwp.on('msg', (sock, msg) => {
+      wpsocket=sock
+      recevedmsgs.push(msg);
+    });
+    /* the app hears of it, as of a socket error */
+    const errors=[]
+    ourwp.on('error', (err) => errors.push(err.message));
+    const closed = new Promise(resolve=>ourwp.on('close', resolve));
+
+    /* a whole message, then the middle of one, as when two writes interleave */
+    ourmockdrachtio.writemultiple([Buffer.from('hello')])
+    ourmockdrachtio.socket.write('0.1;branch=z9hG4bK1;rport=5060\r\n\r\n12#more to come')
+
+    await closed;
+    wpsocket = null;
+
+    recevedmsgs.should.eql(['hello']);
+    errors.length.should.equal(1);
+    errors[0].should.startWith("invalid message, missing length specifier: '0.1;branch=z9hG4bK1;");
+  });
+
+  it('a length that is only partly digits drops the connection', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+    await ourmockdrachtio.waitforclient();
+
+    const recevedmsgs=[]
+    ourwp.on('msg', (sock, msg) => recevedmsgs.push(msg));
+    ourwp.on('error', () => {});
+    const closed = new Promise(resolve=>ourwp.on('close', resolve));
+
+    /* parseInt would read this as 35489 */
+    ourmockdrachtio.socket.write('35489;received=172.18.0.4\r\n#rest')
+
+    await closed;
+
+    recevedmsgs.should.eql([]);
+  });
+
+  for (const length of ['9007199254740991', `${16 * 1024 * 1024 + 1}`]) {
+    it(`a length too large to be real (${length}) drops the connection`, async function () {
+
+      ourmockdrachtio = mockdrachtio.create();
+      await ourmockdrachtio.listen((data)=>{});
+      const host = "127.0.0.1"
+      const port = 27017;
+      ourwp = new wp({reconnect:false});
+
+      ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+      await ourmockdrachtio.waitforclient();
+
+      const recevedmsgs=[]
+      ourwp.on('msg', (sock, msg) => recevedmsgs.push(msg));
+      const errors=[]
+      ourwp.on('error', (err) => errors.push(err.message));
+      const closed = new Promise(resolve=>ourwp.on('close', resolve));
+
+      /* without a limit, this waits for the rest of the message, keeping all
+         that comes after it */
+      ourmockdrachtio.socket.write(`${length}#` + 'x'.repeat(1000))
+
+      await closed;
+
+      recevedmsgs.should.eql([]);
+      errors.length.should.equal(1);
+      errors[0].should.startWith(`invalid message, missing length specifier: '${length}#xxx`);
+    });
+  }
+
+  it('logs only the start of the data it drops, and how much there was', async function () {
+
+    ourmockdrachtio = mockdrachtio.create();
+    await ourmockdrachtio.listen((data)=>{});
+    const host = "127.0.0.1"
+    const port = 27017;
+    ourwp = new wp({reconnect:false});
+
+    ourwp.connect({ host, port, reconnect: { maxAttempts: 1 } });
+    await ourmockdrachtio.waitforclient();
+
+    ourwp.on('error', () => {});
+    const closed = new Promise(resolve=>ourwp.on('close', resolve));
+    const logged = [];
+    const consoleerror = console.error;
+    console.error = (...args) => logged.push(args.join(' '));
+
+    try {
+      /* the middle of a message, then 64 KB more of it */
+      ourmockdrachtio.socket.write('Via: SIP/2.0/UDP 10.0.1.5:5060\r\n' + 'x'.repeat(64 * 1024) + '\r\n12#more to come')
+      await closed;
+    } finally {
+      console.error = consoleerror;
+    }
+
+    logged.length.should.equal(1);
+    logged[0].should.startWith("invalid message, missing length specifier: 'Via: SIP/2.0/UDP 10.0.1.5:5060\r\nxxx");
+    logged[0].should.match(/' \(\d+ bytes\); dropping the connection to drachtio$/);
+    logged[0].length.should.be.below(300);
+  });
 });

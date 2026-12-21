@@ -40,6 +40,7 @@ class MockDrachtio {
           const [id, verb] = msg.split('|');
           if ('authenticate' === verb) this.frame(socket, `${crypto.randomUUID()}|response|${id}|OK|tcp/127.0.0.1:5060|v1.0.4|`);
           else if ('route' === verb) this.frame(socket, `${crypto.randomUUID()}|response|${id}|OK`);
+          else if ('sip' === verb && this.sentrequest) this.frame(socket, this.sentrequest(id));
         }
       });
       if (this._onclient) this._onclient(socket);
@@ -152,5 +153,53 @@ describe('agent: lost place in the stream from drachtio (SIP-78)', function() {
     /* and the app's 'error' listener hears that the connection was dropped */
     errors.length.should.equal(1);
     errors[0].should.match(/^invalid message, missing length specifier: '[0-9a-f-]+\|sip\|network\|/);
+  });
+});
+
+describe('agent: a request drachtio sent that we cannot parse (SIP-78)', function() {
+  this.timeout(10000);
+
+  let mock, srf;
+
+  beforeEach(async() => {
+    mock = new MockDrachtio();
+    await mock.listen();
+  });
+
+  afterEach(async() => {
+    if (srf) srf.disconnect();
+    srf = null;
+    await mock.close();
+  });
+
+  it('fails the request and logs only the start of it, and its size', async() => {
+    /* drachtio's copy of the request as it sent it: 64 KB that don't parse */
+    const garbage = 'OPTIONS\r\n' + 'x'.repeat(64 * 1024);
+    mock.sentrequest = (id) => `${crypto.randomUUID()}|response|${id}|OK|application|${garbage.length}|` +
+      `udp|127.0.0.1|5060|10:00:00.000000|${crypto.randomUUID()}|\r\n${garbage}`;
+
+    srf = new Srf();
+    let connected = false;
+    srf.on('connect', () => connected = true);
+    srf.connect({ host: '127.0.0.1', port: PORT, secret: 'cymru' });
+    (await until(() => connected, 2000)).should.be.true();
+
+    const logged = [];
+    const consoleerror = console.error;
+    console.error = (...args) => logged.push(args.map(String).join(' '));
+    let failed;
+    try {
+      failed = await new Promise((resolve) => {
+        srf.request('sip:u1@127.0.0.1', { method: 'OPTIONS' }, (err) => resolve(err));
+      });
+    } finally {
+      console.error = consoleerror;
+    }
+
+    failed.message.should.equal('failed to parse sip message');
+    logged.length.should.equal(1);
+    logged[0].should.containEql("unable to parse the request drachtio sent: 'OPTIONS\r\nxxx");
+    logged[0].should.endWith(`' (${garbage.length} bytes)`);
+    logged[0].length.should.be.below(500);
   });
 });
